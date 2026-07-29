@@ -17,7 +17,11 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.0.0"),
-        .package(url: "https://github.com/apple/swift-crypto.git", .upToNextMajor(from: "2.0.0"))
+        // Deliberately spans majors 2-4. The only Crypto API used here is `Insecure.SHA1`,
+        // which is unchanged across those versions. Capping at <3.0.0 transitively pinned
+        // consumers (e.g. sugar_service) to 2022-era postgres-nio/NIO, which blocked security
+        // updates -- postgres-nio 1.27+ requires swift-crypto >= 3.9.0.
+        .package(url: "https://github.com/apple/swift-crypto.git", "2.0.0"..<"5.0.0")
     ],
     targets: [
         // Targets are the basic building blocks of a package. A target can define a module or a test suite.
