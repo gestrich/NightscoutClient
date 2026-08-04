@@ -17,10 +17,9 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/swift-server/async-http-client.git", from: "1.0.0"),
-        // Deliberately spans majors 2-4. The only Crypto API used here is `Insecure.SHA1`,
-        // which is unchanged across those versions. Capping at <3.0.0 transitively pinned
-        // consumers (e.g. sugar_service) to 2022-era postgres-nio/NIO, which blocked security
-        // updates -- postgres-nio 1.27+ requires swift-crypto >= 3.9.0.
+        // Spans majors deliberately. The only Crypto API used here is `Insecure.SHA1`
+        // (NightScoutService.swift), unchanged across 2.x-4.x. Re-check this range if
+        // more of Crypto gets used.
         .package(url: "https://github.com/apple/swift-crypto.git", "2.0.0"..<"5.0.0")
     ],
     targets: [
