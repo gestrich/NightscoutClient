@@ -1,4 +1,5 @@
 import XCTest
+import AsyncHTTPClient
 import NIO
 import NIOHTTP1
 @testable import NightscoutClient
@@ -14,7 +15,7 @@ final class ReadTests: XCTestCase {
         try group.syncShutdownGracefully()
     }
 
-    private func serve(_ status: HTTPResponseStatus, body: String?) throws {
+    private func serve(_ status: HTTPResponseStatus?, body: String?) throws {
         let server = try ServerBootstrap(group: group)
             .childChannelInitializer { channel in
                 channel.pipeline.configureHTTPServerPipeline().flatMap {
@@ -25,6 +26,38 @@ final class ReadTests: XCTestCase {
         self.server = server
         let port = try XCTUnwrap(server.localAddress?.port)
         service = NightscoutService(baseURL: URL(string: "http://127.0.0.1:\(port)")!, secret: "test", nowDateProvider: Date.init)
+    }
+
+    func testReadsShareTheOriginalDeadline() async throws {
+        try serve(.ok, body: "[]")
+        let options = NightscoutService.ReadOptions(timeout: .milliseconds(250), strict: true)
+        _ = try await service.getTreatments(startDate: Date(), endDate: nil, options: options)
+        try await Task.sleep(nanoseconds: 300_000_000)
+        do {
+            _ = try await service.getCarbTreatments(startDate: Date(), endDate: nil, options: options)
+            XCTFail("A later read should not restart the timeout")
+        } catch let error as HTTPClientError {
+            XCTAssertEqual(error, .deadlineExceeded)
+        }
+    }
+
+    func testTimeoutBeforeHeaders() async throws {
+        try serve(nil, body: nil)
+        try await expectTimeout()
+    }
+
+    func testTimeoutAfterHeaders() async throws {
+        try serve(.ok, body: nil)
+        try await expectTimeout()
+    }
+
+    private func expectTimeout() async throws {
+        do {
+            _ = try await service.getEGVs(startDate: Date(), endDate: nil, options: .init(timeout: .milliseconds(100)))
+            XCTFail("Expected a timeout")
+        } catch let error as HTTPClientError {
+            XCTAssertEqual(error, .deadlineExceeded)
+        }
     }
 
     func testStrictReadAcceptsEmptyArray() async throws {
@@ -56,16 +89,17 @@ private final class Responder: ChannelInboundHandler {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
-    let status: HTTPResponseStatus
+    let status: HTTPResponseStatus?
     let body: String?
 
-    init(status: HTTPResponseStatus, body: String?) {
+    init(status: HTTPResponseStatus?, body: String?) {
         self.status = status
         self.body = body
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard case .end = unwrapInboundIn(data) else { return }
+        guard let status = status else { return }
         var head = HTTPResponseHead(version: .http1_1, status: status)
         head.headers.add(name: "Content-Length", value: String(body?.utf8.count ?? 2))
         context.writeAndFlush(wrapOutboundOut(.head(head)), promise: nil)

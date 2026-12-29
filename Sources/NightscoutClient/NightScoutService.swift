@@ -19,11 +19,21 @@ import FoundationNetworking
 
 public class NightscoutService {
     
-    public struct ReadOptions {
+    public struct ReadOptions: Sendable {
         public let strict: Bool
 
-        public init(strict: Bool = false) {
+        fileprivate let deadline: NIODeadline?
+
+        /// The timeout starts at initialization. Reuse the same options to share a deadline across requests and pages.
+        public init(timeout: TimeAmount? = nil, strict: Bool = false) {
+            self.deadline = timeout.map { .now() + $0 }
             self.strict = strict
+        }
+
+        fileprivate func validate(status: UInt) throws {
+            if strict && !(200..<300).contains(status) {
+                throw NightscoutServiceError.httpStatus(status)
+            }
         }
     }
 
@@ -186,13 +196,22 @@ public class NightscoutService {
     }
     
     private func readArray<Element: Decodable>(from url: URL, decoder: JSONDecoder, options: ReadOptions) async throws -> [Element] {
-        var request = HTTPClientRequest(url: url.absoluteString)
-        request.headers.add(name: "api-secret", value: sha1Secret())
-        let response = try await httpClient.execute(request, timeout: .seconds(60))
-        if options.strict && !(200..<300).contains(response.status.code) {
-            throw NightscoutServiceError.httpStatus(response.status.code)
+        let data: Data
+        if let deadline = options.deadline {
+            guard deadline > .now() else { throw HTTPClientError.deadlineExceeded }
+            // The buffered API keeps the deadline active until the entire response body arrives.
+            var request = try HTTPClient.Request(url: url.absoluteString)
+            request.headers.add(name: "api-secret", value: sha1Secret())
+            let response = try await httpClient.execute(request: request, deadline: deadline).get()
+            try options.validate(status: response.status.code)
+            data = response.body.map { Data(buffer: $0) } ?? Data()
+        } else {
+            var request = HTTPClientRequest(url: url.absoluteString)
+            request.headers.add(name: "api-secret", value: sha1Secret())
+            let response = try await httpClient.execute(request, timeout: .seconds(60))
+            try options.validate(status: response.status.code)
+            data = try await Data(buffer: response.body.collect(upTo: .max))
         }
-        let data = try await Data(buffer: response.body.collect(upTo: .max))
         do {
             return try decoder.decode([Element].self, from: data)
         } catch {
