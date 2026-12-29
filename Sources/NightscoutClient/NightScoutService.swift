@@ -19,6 +19,14 @@ import FoundationNetworking
 
 public class NightscoutService {
     
+    public struct ReadOptions {
+        public let strict: Bool
+
+        public init(strict: Bool = false) {
+            self.strict = strict
+        }
+    }
+
     public let baseURL: URL
     let secret: String
     let nowDateProvider: () -> Date
@@ -40,13 +48,13 @@ public class NightscoutService {
     
     //curl -L "<baseURL>/api/v1/entries.json" | jq
     // curl -L -g '<baseURL>/api/v1/entries/sgv.json?find[dateString][$gte]=2020-12-29' | jq
-    public func getEGVs(startDate inputStartDate: Date, endDate inputEndDate: Date?) async throws -> [NightscoutEGV] {
+    public func getEGVs(startDate inputStartDate: Date, endDate inputEndDate: Date?, options: ReadOptions = .init()) async throws -> [NightscoutEGV] {
         var currStartDate = inputStartDate
         let proposedEndDate = inputEndDate ?? nowDateProvider()
         var currEndDate = egvRequestEndDateFromProposedRange(startDate: currStartDate, endDate: proposedEndDate)
         var egvs = [NightscoutEGV]()
         while true {
-            egvs += try await getEGVsNonOptimized(startDate: currStartDate, endDate: currEndDate)
+            egvs += try await getEGVsNonOptimized(startDate: currStartDate, endDate: currEndDate, options: options)
             if currEndDate < proposedEndDate {
                 currStartDate = currEndDate
                 currEndDate = self.egvRequestEndDateFromProposedRange(startDate: currStartDate, endDate: proposedEndDate)
@@ -68,7 +76,7 @@ public class NightscoutService {
         return _inputEndDate < maxEndDate ? _inputEndDate : maxEndDate
     }
     
-    private func getEGVsNonOptimized(startDate: Date, endDate: Date) async throws -> [NightscoutEGV] {
+    private func getEGVsNonOptimized(startDate: Date, endDate: Date, options: ReadOptions) async throws -> [NightscoutEGV] {
         
         guard var urlComponents = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw NightscoutServiceError.URLFormationError
@@ -87,23 +95,10 @@ public class NightscoutService {
         
         let url = urlComponents.url!
         
-        var request = HTTPClientRequest(url: url.absoluteString)
-        request.headers.add(name: "api-secret", value: sha1Secret())
-        
-        let response = try await httpClient.execute(request, timeout: .seconds(60))
-        
-        let data = try await Data(buffer: response.body.collect(upTo: .max))
-        
-        var entries = [NightscoutEntryJSON]()
-        
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .formatted(self.dateFormatter())
-            entries = try decoder.decode([NightscoutEntryJSON].self, from: data)
-        } catch {
-            print(error)
-        }
-            
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .formatted(dateFormatter())
+        let entries: [NightscoutEntryJSON] = try await readArray(from: url, decoder: decoder, options: options)
+
         /*
             Device Types:
                 "loop://iPhone"
@@ -121,7 +116,7 @@ public class NightscoutService {
     }
     
     //curl -L "<baseURL>/api/v1/treatments.json" | jq
-    public func getTreatments(startDate: Date, endDate: Date?) async throws -> NightscoutTreatmentResult {
+    public func getTreatments(startDate: Date, endDate: Date?, options: ReadOptions = .init()) async throws -> NightscoutTreatmentResult {
         
         guard var urlComponents = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw NightscoutServiceError.URLFormationError
@@ -144,28 +139,15 @@ public class NightscoutService {
         
         let url = urlComponents.url!
         
-        var request = HTTPClientRequest(url: url.absoluteString)
-        request.headers.add(name: "api-secret", value: sha1Secret())
-        
-        let response = try await httpClient.execute(request, timeout: .seconds(60))
-        
-        let data = try await Data(buffer: response.body.collect(upTo: .max))
-        
-        var treatments = [NightscoutTreatmentJSON]()
-        
-        do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .formatted(self.dateFormatter())
-            treatments = try decoder.decode([NightscoutTreatmentJSON].self, from: data)
-        } catch {
-            print(error)
-        }
-        
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .formatted(dateFormatter())
+        let treatments: [NightscoutTreatmentJSON] = try await readArray(from: url, decoder: decoder, options: options)
+
         return NightscoutTreatmentResult.getTreatmentResult(jsonObjects: treatments)
     }
     
     //curl -L -g '<baseURL>/api/v1/devicestatus.json?find[created_at][$gte]=2021-05-01' | jq | less
-    public func getDeviceStatuses(startDate: Date, endDate: Date?) async throws -> [NightscoutDeviceStatus] {
+    public func getDeviceStatuses(startDate: Date, endDate: Date?, options: ReadOptions = .init()) async throws -> [NightscoutDeviceStatus] {
         
         guard var urlComponents = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else {
             throw NightscoutServiceError.URLFormationError
@@ -186,37 +168,40 @@ public class NightscoutService {
         
         let url = urlComponents.url!
         
-        var request = HTTPClientRequest(url: url.absoluteString)
-        request.headers.add(name: "api-secret", value: sha1Secret())
-        
-        let response = try await httpClient.execute(request, timeout: .seconds(60))
-        
-        let data = try await Data(buffer: response.body.collect(upTo: .max))
-        
-        var deviceStatuses = [NightscoutDeviceStatus]()
-        
-        do {
-            let decoder = self.jsonDecoder()
-            deviceStatuses = try decoder.decode([NightscoutDeviceStatus].self, from: data)
-        } catch {
-            print(error)
-        }
-        
+        let deviceStatuses: [NightscoutDeviceStatus] = try await readArray(from: url, decoder: jsonDecoder(), options: options)
+
         return deviceStatuses
     }
     
-    public func getBasalTreatments(startDate: Date, endDate: Date?) async throws -> [WGBasalEntry] {
-        return try await self.getTreatments(startDate: startDate, endDate: endDate).basalEntries
+    public func getBasalTreatments(startDate: Date, endDate: Date?, options: ReadOptions = .init()) async throws -> [WGBasalEntry] {
+        return try await self.getTreatments(startDate: startDate, endDate: endDate, options: options).basalEntries
     }
     
-    public func getBolusTreatments(startDate: Date, endDate: Date?) async throws -> [WGBolusEntry] {
-        return try await self.getTreatments(startDate: startDate, endDate: endDate).bolusEntries
+    public func getBolusTreatments(startDate: Date, endDate: Date?, options: ReadOptions = .init()) async throws -> [WGBolusEntry] {
+        return try await self.getTreatments(startDate: startDate, endDate: endDate, options: options).bolusEntries
     }
     
-    public func getCarbTreatments(startDate: Date, endDate: Date?) async throws -> [WGCarbEntry] {
-        return try await self.getTreatments(startDate: startDate, endDate: endDate).carbEntries
+    public func getCarbTreatments(startDate: Date, endDate: Date?, options: ReadOptions = .init()) async throws -> [WGCarbEntry] {
+        return try await self.getTreatments(startDate: startDate, endDate: endDate, options: options).carbEntries
     }
     
+    private func readArray<Element: Decodable>(from url: URL, decoder: JSONDecoder, options: ReadOptions) async throws -> [Element] {
+        var request = HTTPClientRequest(url: url.absoluteString)
+        request.headers.add(name: "api-secret", value: sha1Secret())
+        let response = try await httpClient.execute(request, timeout: .seconds(60))
+        if options.strict && !(200..<300).contains(response.status.code) {
+            throw NightscoutServiceError.httpStatus(response.status.code)
+        }
+        let data = try await Data(buffer: response.body.collect(upTo: .max))
+        do {
+            return try decoder.decode([Element].self, from: data)
+        } catch {
+            if options.strict { throw error }
+            print(error)
+            return []
+        }
+    }
+
     public func sha1Secret() -> String {
         var sha1 = Insecure.SHA1()
         let sha1Data = secret.data(using: .utf8)!
@@ -821,6 +806,7 @@ extension URLRequest {
     }
 }
 
-enum NightscoutServiceError: Error {
+public enum NightscoutServiceError: Error {
+    case httpStatus(UInt)
     case URLFormationError
 }
