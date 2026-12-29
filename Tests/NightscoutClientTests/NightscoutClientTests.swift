@@ -10,11 +10,14 @@ final class NightscoutClientTests: XCTestCase {
     }
     
     func testExample() async throws {
+        defer { try? service.syncShutdown() }
+        guard let otp = ProcessInfo.processInfo.environment["NIGHTSCOUT_TEST_CARB_OTP"] else {
+            throw XCTSkip("This integration test writes to Nightscout and needs an explicit test OTP.")
+        }
 
 //        let profile = try await service.getProfiles()
 //        print(profile)
 //        try await service.deliverBolus(amountInUnits: 1.0, otp: 12345)
-        let _ = try await service.deliverCarbs(amountInGrams: 2, amountInHours: 3, otp: 12345)
-        try service.syncShutdown()
+        let _ = try await service.deliverCarbs(amountInGrams: 2, amountInHours: 3, otp: otp)
     }
 }
